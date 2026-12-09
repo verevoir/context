@@ -1,12 +1,12 @@
 # @verevoir/context
 
-In-process content + symbol cache for LLM context windows. Keyed `(sourceId, version, itemId)`. Tree-sitter symbol extraction + grep + a cached-read bridge to `@verevoir/sources`, all as optional subpath imports.
+In-process content + symbol cache for LLM context windows. Keyed `(sourceId, version, itemId)`. Tree-sitter symbol extraction, grep and a cached-read bridge to `@verevoir/sources`; see [Subpaths](#subpaths).
 
 ## Purpose
 
 Lets an LLM agent navigate a codebase (or any versioned content source) without re-fetching the same files every turn. The cache is purpose-built for LLM-context flows: lazy population, cheap repeated lookups, symbol-aware indexing for files where that helps.
 
-Pairs naturally with [`@verevoir/sources`](https://github.com/verevoir/sources) for the read side, but doesn't require it — consumers can populate the store from any source.
+Pairs naturally with [`@verevoir/sources`](https://github.com/verevoir/sources) for the read side, but consumers can populate the store from any source.
 
 ## Most consumers reach this via MCP
 
@@ -16,27 +16,29 @@ Direct in-process consumption (the usage shown below) is for: writing your own M
 
 ## Subpaths
 
-- `@verevoir/context` — core `ContextStore` (content + symbol cache), `grep` over cached content, the generic `warmSource` / `grepSource` cold ops (see [Cold ops](#cold-ops--eager-warm-lazy-grep)), `wrapWithCache` decorator that adds read-through caching to any `@verevoir/sources` adapter, `wrapWorkflowWithCache` decorator that does the same for any `@verevoir/workflows` adapter, `IndexKey` + `SymbolEntry` types. No external dependencies; the decorators type-check against `@verevoir/sources` / `@verevoir/workflows` but don't import them at runtime unless you call them.
-- `@verevoir/context/code` — tree-sitter symbol extraction (`parseSymbols`, `detectLanguage`) + `findSymbols` over the store. Optional peer deps on tree-sitter packages.
-- `@verevoir/context/github` — cached GitHub source. Drop-in replacement for `@verevoir/sources/github` that adds read-through caching. Identical contract.
-- `@verevoir/context/gitlab` — cached GitLab source (gitlab.com + `GITLAB_HOSTS` instances). Drop-in replacement for `@verevoir/sources/gitlab` that adds read-through caching, plus gitlab bindings of `warmSource` / `grepSource`; re-exports `isGitlabUrl` / `parseGitlabProjectUrl` for routers. Identical contract; the adapter's host allowlist and token handling are unchanged behind the cache. Needs `@verevoir/sources@^0.9.0`.
-- `@verevoir/context/fs` — cached local-filesystem source. Drop-in replacement for `@verevoir/sources/fs` that adds read-through caching. Identical contract.
-- `@verevoir/context/notion` — cached Notion source. Drop-in replacement for `@verevoir/sources/notion` that adds read-through caching. Identical contract.
+Every peer dependency is optional. "Declarations name" below lists the peers referred to by the `.d.ts` files each subpath reaches: a consumer that type-checks every declaration file (`skipLibCheck: false`) must install them.
+
+- `@verevoir/context` — core `ContextStore` (content + symbol cache), `grep` over cached content, the generic `warmSource` / `grepSource` cold ops (see [Cold ops](#cold-ops--eager-warm-lazy-grep)), `wrapWithCache` decorator that adds read-through caching to any `@verevoir/sources` adapter, `IndexKey` + `SymbolEntry` types. Imports no package when it runs. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/code` — tree-sitter symbol extraction (`parseSymbols`, `detectLanguage`) + `findSymbols` over the store. When it runs it imports `tree-sitter` and every grammar the [Install](#install) command lists. Declarations name: no peer.
+- `@verevoir/context/github` — cached GitHub source. Drop-in replacement for `@verevoir/sources/github` that adds read-through caching. Identical contract. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/gitlab` — cached GitLab source (gitlab.com + `GITLAB_HOSTS` instances). Drop-in replacement for `@verevoir/sources/gitlab` that adds read-through caching, plus gitlab bindings of `warmSource` / `grepSource`; re-exports `isGitlabUrl` / `parseGitlabProjectUrl` for routers. Identical contract; the adapter's host allowlist and token handling are unchanged behind the cache. Needs `@verevoir/sources@^0.9.0`. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/fs` — cached local-filesystem source. Drop-in replacement for `@verevoir/sources/fs` that adds read-through caching. Identical contract. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/notion` — cached Notion source. Drop-in replacement for `@verevoir/sources/notion` that adds read-through caching. Identical contract. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/concept-network` — file-backed concept-link accumulator. Imports only Node's built-ins. Declarations name: no peer.
+- `@verevoir/context/workflows` — `wrapWorkflowWithCache` and `WrapWorkflowWithCacheOptions` (see [Caching a workflow source](#caching-a-workflow-source)). Declarations name: `@verevoir/workflows`.
 
 ## Install
 
 ```bash
-# Core only — no peer deps required.
 npm install @verevoir/context
 
-# Add tree-sitter symbol extraction.
-npm install tree-sitter tree-sitter-typescript tree-sitter-javascript
-
-# Add the cached-read bridge to @verevoir/sources.
+# Peers: add those the subpaths you import need.
 npm install @verevoir/sources
+npm install @verevoir/workflows
+npm install tree-sitter tree-sitter-typescript tree-sitter-javascript tree-sitter-python tree-sitter-java tree-sitter-c-sharp tree-sitter-go tree-sitter-scala tree-sitter-c tree-sitter-cpp
 ```
 
-Peer dependencies are optional — install only the subpaths you import.
+The root alone runs with no peer installed; type-checking its declarations with `skipLibCheck: false` needs the peers its [Subpaths](#subpaths) entry names. For the other subpaths, see [Subpaths](#subpaths).
 
 ## Canonical usage
 
@@ -169,12 +171,14 @@ await warmSource(env, '/repo', { prefix: 'src' });
 `wrapWorkflowWithCache(adapter, { store?, validationTtlMs?, now? })` is the workflow twin of `wrapWithCache` — it returns a `WorkflowAdapter`-shaped facade backed by the same `ContextStore`, so board state parks and restores for free alongside file content (see below).
 
 ```ts
-import { wrapWorkflowWithCache } from '@verevoir/context';
+import { wrapWorkflowWithCache } from '@verevoir/context/workflows';
 import { notion } from '@verevoir/workflows/notion';
 
 const cached = wrapWorkflowWithCache(notion);
 await cached.getCard(env, boardUrl, cardId); // read-through-with-validation via isCardFresh
 ```
+
+For an isolated store, take `createContextStore` from the root; type-checking the root's declarations needs the peers its [Subpaths](#subpaths) entry names.
 
 `getCard` validates the held `Card.lastActivity` via the adapter's `isCardFresh` once past the TTL window; the list reads (`listColumns` / `listCards` / `listComments` / `listCustomFields`) are TTL-only cached (no per-list freshness primitive), with `listCards` keyed per filter. Writes pass through and invalidate the touched card plus the list views (or the card's comments). Cross-surface invalidation between a workflow cache and a source cache (e.g. a Notion DB-row write dropping the page's source entry) is a separate concern, not yet wired.
 
