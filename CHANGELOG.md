@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 — 2026-12-09
 
 - **Breaking: `wrapWorkflowWithCache` and `WrapWorkflowWithCacheOptions` moved to `@verevoir/context/workflows`** and are no longer exported by the root. Migration: change the import to `@verevoir/context/workflows`. Each subpath's declarations name only its own peers: the root, `/github`, `/gitlab`, `/fs` and `/notion` name `@verevoir/sources`; `/workflows` names `@verevoir/workflows`; `/code` and `/concept-network` name none.
 - **Tooling: `aigency.json` declares the install, gate and format commands the aigency toolbelt runs.**
