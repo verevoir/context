@@ -41,9 +41,9 @@ import {
   type SymbolKind,
   type CodeEdges,
   type ImportEdge,
-} from '../index.js';
+} from '../store.js';
 
-export type { CodeEdges, ImportEdge, CallEdge } from '../index.js';
+export type { CodeEdges, ImportEdge, CallEdge } from '../store.js';
 
 export type SupportedLanguage =
   | 'typescript'
