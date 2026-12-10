@@ -10,370 +10,43 @@
 //     payload is code; populated lazily by the `/code` subpath)
 //
 // Pure in-memory. No I/O — the cache holds what consumers put in it.
-// `wrapWithCache(source)` here returns a SourceAdapter-shaped facade
-// that reads through the cache; per-source convenience wrappers live
-// in subpaths (`@verevoir/context/github` = wrap-cache + github,
-// `@verevoir/context/fs` = wrap-cache + fs). Tree-sitter symbol
-// extraction lives in `/code`.
+// The root has `wrapWithCache`, `warmSource` and `grepSource` over a
+// `SourceAdapter`, and re-exports the in-memory store and `grep` from
+// `./store.js`. Its declarations name `@verevoir/sources` and no other
+// package. The workflow cache is `@verevoir/context/workflows`.
 //
 // Scope: per-process. A Cloud Run instance, a long-running worker,
 // a CLI invocation — each holds its own. Cross-instance share lands
 // when projects grow past per-process working sets.
 
-/** Symbol payload — language-agnostic structural shape. The `/code`
- * subpath populates these from tree-sitter parses; consumers can
- * also populate from their own parsers. */
-export type SymbolKind = 'function' | 'class' | 'method' | 'interface' | 'type' | 'enum';
+import {
+  contextStore,
+  DEFAULT_GREP_CONTEXT,
+  DEFAULT_GREP_MAX,
+  DEFAULT_VALIDATION_TTL_MS,
+  matchContent,
+  type ContextStore,
+  type GrepHit,
+  type GrepOptions,
+} from './store.js';
 
-// ============================================================
-// Code-graph edge types (import + call edges)
-// ============================================================
-
-/** One `import … from '…'` statement in a source file. */
-export interface ImportEdge {
-  /** Module specifier string (e.g. `'./auth.js'`, `'react'`). */
-  module: string;
-  /** Imported identifiers: named bindings, the default import name,
-   * and namespace alias (`* as X`). Empty for bare side-effect
-   * imports (`import './polyfill'`). */
-  names: string[];
-  /** 1-indexed line of the import statement. */
-  line: number;
-}
-
-/** One call site inside a source file. Name-based, no type
- * resolution — approximate is expected and fine. */
-export interface CallEdge {
-  /** Name of the enclosing symbol (function / method / class), or
-   * `null` when the call is at module top-level. */
-  from: string | null;
-  /** Bare callee name. For member calls (`a.b()`) this is the
-   * property name (`b`); for plain calls it is the identifier. */
-  to: string;
-  /** 1-indexed line of the call expression. */
-  line: number;
-}
-
-/** The full set of import + call edges extracted from one source file. */
-export interface CodeEdges {
-  imports: ImportEdge[];
-  calls: CallEdge[];
-}
-
-export interface SymbolEntry {
-  /** Bare identifier — `AuthHandler`, not `class AuthHandler`. */
-  name: string;
-  kind: SymbolKind;
-  /** 1-indexed line in the source. */
-  startLine: number;
-  /** 1-indexed line at the end of the declaration. */
-  endLine: number;
-}
-
-/** Three-part lookup key for content + symbols. The `sourceId` is
- * the canonical identifier (typically a URL); `version` is the
- * source-specific version handle (git ref, etag, content hash); the
- * `itemId` is the source-local path (file path, page id, etc.). */
-export interface IndexKey {
-  /** Today named `repoUrl` for git sources; generalises to source
-   * URLs (S3 bucket URL, wiki space URL) for other adapters. */
-  sourceId: string;
-  /** Git ref for code; etag / last-modified / content-hash for
-   * non-git sources. Empty string is the canonical "default" /
-   * "latest" sentinel. */
-  version: string;
-  /** Item identifier within the source — usually a path. */
-  itemId: string;
-}
-
-// NUL byte as separator: never appears in URLs, refs, or paths, so
-// concatenation can't collide. The NUL also makes the
-// `(sourceId, version)` prefix a clean substring boundary for bulk
-// invalidations + listIndexedItems.
-const SEP = '\x00';
-function flatKey(key: IndexKey): string {
-  return `${key.sourceId}${SEP}${key.version}${SEP}${key.itemId}`;
-}
-function versionPrefix(sourceId: string, version: string): string {
-  return `${sourceId}${SEP}${version}${SEP}`;
-}
-
-/** Cached content + the metadata needed to validate it later.
- * `version` is the source-specific version handle (git blob sha,
- * FS content hash, Trello dateLastActivity, etc.) — the value
- * `SourceAdapter.isFresh` will be called with. `cachedAt` is the
- * ms-epoch timestamp of the last successful fetch or refresh;
- * `wrapWithCache` uses it to gate freshness checks behind a TTL. */
-export interface CachedContent {
-  content: string;
-  version: string;
-  cachedAt: number;
-}
-
-/** A ContextStore instance — content cache + symbol cache + the
- * housekeeping that keeps them in sync (set-content drops the
- * matching symbols entry; set-symbols presumes content is fresh).
- *
- * The module exports a default singleton (`contextStore`) plus a
- * factory (`createContextStore`) so tests and multi-tenant
- * consumers can spin up isolated instances. */
-export interface ContextStore {
-  /** Returns just the cached content string. Sugar over `getCached`
-   * for consumers (like `grep`) that don't care about version /
-   * cachedAt. */
-  getContent(key: IndexKey): string | undefined;
-  /** Returns the full cached record (content + version handle +
-   * cachedAt timestamp). Used by `wrapWithCache` for freshness
-   * validation. */
-  getCached(key: IndexKey): CachedContent | undefined;
-  /** Stores content with an optional version handle. `cachedAt` is
-   * set to `now()` (defaults to `Date.now`; injectable for tests).
-   * Pass an empty `version` when the source has no version concept
-   * (or the caller doesn't have one to record). */
-  setContent(key: IndexKey, content: string, version?: string, now?: () => number): void;
-  getSymbols(key: IndexKey): SymbolEntry[] | undefined;
-  setSymbols(key: IndexKey, entries: SymbolEntry[]): void;
-  getEdges(key: IndexKey): CodeEdges | undefined;
-  setEdges(key: IndexKey, edges: CodeEdges): void;
-  /** Refreshes the `cachedAt` timestamp on an existing entry
-   * without touching content or version. `wrapWithCache` calls this
-   * after a successful `isFresh` check so the next read can serve
-   * from cache without re-checking. No-op when the entry is absent. */
-  touch(key: IndexKey, now?: () => number): void;
-  /** Drop content, symbols, and edges for one item. */
-  invalidateItem(key: IndexKey): void;
-  /** Drop every entry (content + symbols + edges) for one
-   * `(sourceId, version)` — used when a commit lands on the ref,
-   * or an etag changes. */
-  invalidateVersion(sourceId: string, version: string): void;
-  /** Items under a given `(sourceId, version)` that have cached
-   * content. Backs `grep` and repo-map style listings. */
-  listIndexedItems(sourceId: string, version: string): string[];
-  /** Drop everything. Test affordance; in production state lives
-   * the lifetime of the host process. */
-  clearAll(): void;
-  /** Serialise the whole store (content + symbols) to a JSON string —
-   * the *park* half of park/restore. Restore by passing the result to
-   * `createContextStore({ serialized })`. Versioned + round-trips, so a
-   * stateless host can put a warm cache down and pick it up later. */
-  serialize(): string;
-}
-
-/** Wire snapshot of a ContextStore — both maps as entry arrays,
- * versioned so a format change is detectable on restore. */
-interface StoreSnapshot {
-  v: number;
-  contents: Array<[string, CachedContent]>;
-  symbols: Array<[string, SymbolEntry[]]>;
-  edges: Array<[string, CodeEdges]>;
-}
-const SNAPSHOT_VERSION = 2;
-
-export interface CreateContextStoreOptions {
-  /** Restore from a prior `serialize()` snapshot. Malformed input or a
-   * version mismatch yields an empty store (never throws) — a stale
-   * snapshot format degrades to a cold start, not a crash. */
-  serialized?: string;
-}
-
-export function createContextStore(options: CreateContextStoreOptions = {}): ContextStore {
-  const contents = new Map<string, CachedContent>();
-  const symbols = new Map<string, SymbolEntry[]>();
-  const edges = new Map<string, CodeEdges>();
-
-  if (options.serialized !== undefined) {
-    try {
-      const snap = JSON.parse(options.serialized) as StoreSnapshot;
-      if (snap && snap.v === SNAPSHOT_VERSION) {
-        for (const [k, v] of snap.contents ?? []) contents.set(k, v);
-        for (const [k, v] of snap.symbols ?? []) symbols.set(k, v);
-        for (const [k, v] of snap.edges ?? []) edges.set(k, v);
-      }
-    } catch {
-      // Malformed snapshot → cold start (empty store).
-    }
-  }
-
-  return {
-    getContent(key) {
-      return contents.get(flatKey(key))?.content;
-    },
-    getCached(key) {
-      return contents.get(flatKey(key));
-    },
-    setContent(key, content, version = '', now = Date.now) {
-      const k = flatKey(key);
-      contents.set(k, { content, version, cachedAt: now() });
-      // Content changed → any cached symbols and edges for this
-      // item are stale; drop them. The next getSymbols / getEdges
-      // miss tells the caller to re-parse.
-      symbols.delete(k);
-      edges.delete(k);
-    },
-    getSymbols(key) {
-      return symbols.get(flatKey(key));
-    },
-    setSymbols(key, entries) {
-      symbols.set(flatKey(key), entries);
-    },
-    getEdges(key) {
-      return edges.get(flatKey(key));
-    },
-    setEdges(key, codeEdges) {
-      edges.set(flatKey(key), codeEdges);
-    },
-    touch(key, now = Date.now) {
-      const k = flatKey(key);
-      const existing = contents.get(k);
-      if (existing) {
-        contents.set(k, { ...existing, cachedAt: now() });
-      }
-    },
-    invalidateItem(key) {
-      const k = flatKey(key);
-      contents.delete(k);
-      symbols.delete(k);
-      edges.delete(k);
-    },
-    invalidateVersion(sourceId, version) {
-      const prefix = versionPrefix(sourceId, version);
-      for (const k of contents.keys()) {
-        if (k.startsWith(prefix)) contents.delete(k);
-      }
-      for (const k of symbols.keys()) {
-        if (k.startsWith(prefix)) symbols.delete(k);
-      }
-      for (const k of edges.keys()) {
-        if (k.startsWith(prefix)) edges.delete(k);
-      }
-    },
-    listIndexedItems(sourceId, version) {
-      const prefix = versionPrefix(sourceId, version);
-      const out: string[] = [];
-      for (const k of contents.keys()) {
-        if (k.startsWith(prefix)) {
-          out.push(k.slice(prefix.length));
-        }
-      }
-      return out.sort();
-    },
-    clearAll() {
-      contents.clear();
-      symbols.clear();
-      edges.clear();
-    },
-    serialize() {
-      const snap: StoreSnapshot = {
-        v: SNAPSHOT_VERSION,
-        contents: [...contents.entries()],
-        symbols: [...symbols.entries()],
-        edges: [...edges.entries()],
-      };
-      return JSON.stringify(snap);
-    },
-  };
-}
-
-/** Default singleton used by typical consumers. Tests and isolated
- * use cases should prefer `createContextStore()`. */
-export const contextStore: ContextStore = createContextStore();
-
-// ============================================================
-// Grep — substring search over cached content
-// ============================================================
-
-export interface GrepScope {
-  /** Set of `(sourceId, version)` pairs to search across. */
-  sources: Array<{ sourceId: string; version: string }>;
-}
-
-export interface GrepHit {
-  sourceId: string;
-  itemId: string;
-  /** 1-indexed line number. */
-  lineNumber: number;
-  /** The full matching line. */
-  line: string;
-  /** Up to `contextLines` lines before the hit (default 2). */
-  contextBefore: string[];
-  /** Up to `contextLines` lines after the hit (default 2). */
-  contextAfter: string[];
-}
-
-export interface GrepOptions {
-  /** Hard cap on hits returned. Default 50. */
-  maxResults?: number;
-  /** Case-insensitive substring match. Default false (case-sensitive). */
-  ignoreCase?: boolean;
-  /** Lines of context before + after each hit. Default 2. */
-  contextLines?: number;
-  /** Store to search. Defaults to the module's singleton. */
-  store?: ContextStore;
-}
-
-const DEFAULT_GREP_MAX = 50;
-const DEFAULT_GREP_CONTEXT = 2;
-
-/** Match one item's content against the (pre-lowercased, when
- * case-insensitive) needle, producing at most `budget` hits. The
- * single matching kernel shared by the pure `grep` and the lazy
- * `grepSource` path. Sharing it makes per-line matching identical,
- * but the equal-hits contract also depends on the call sites: `grep`
- * passes its remaining capacity (`max - hits.length`) per call, while
- * `grepSource` passes the full `max` per file — so one file may yield
- * up to `max` hits on its own — and applies the cap once, over the
- * ordered accumulation, when assembling the settled prefix. */
-function matchContent(
-  sourceId: string,
-  itemId: string,
-  content: string,
-  needle: string,
-  ignoreCase: boolean,
-  context: number,
-  budget: number
-): GrepHit[] {
-  const hits: GrepHit[] = [];
-  const lines = content.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    if (hits.length >= budget) break;
-    const haystack = ignoreCase ? lines[i].toLowerCase() : lines[i];
-    if (!haystack.includes(needle)) continue;
-    hits.push({
-      sourceId,
-      itemId,
-      lineNumber: i + 1,
-      line: lines[i],
-      contextBefore: lines.slice(Math.max(0, i - context), i),
-      contextAfter: lines.slice(i + 1, i + 1 + context),
-    });
-  }
-  return hits;
-}
-
-/** Plain-substring search across cached content. Operates on items
- * the consumer has fetched into the store — does not fan out to
- * the underlying source. Pure local lookup. */
-export function grep(pattern: string, scope: GrepScope, options: GrepOptions = {}): GrepHit[] {
-  const max = options.maxResults ?? DEFAULT_GREP_MAX;
-  const context = options.contextLines ?? DEFAULT_GREP_CONTEXT;
-  const ignoreCase = options.ignoreCase ?? false;
-  const store = options.store ?? contextStore;
-  const needle = ignoreCase ? pattern.toLowerCase() : pattern;
-  const hits: GrepHit[] = [];
-
-  for (const { sourceId, version } of scope.sources) {
-    const items = store.listIndexedItems(sourceId, version);
-    for (const itemId of items) {
-      if (hits.length >= max) return hits;
-      const content = store.getContent({ sourceId, version, itemId });
-      if (content === undefined) continue;
-      hits.push(
-        ...matchContent(sourceId, itemId, content, needle, ignoreCase, context, max - hits.length)
-      );
-    }
-  }
-  return hits;
-}
+// Named one by one: `./store.js` also exports what `grepSource` shares
+// with `grep`, which is not part of the package's surface.
+export { contextStore, createContextStore, DEFAULT_VALIDATION_TTL_MS, grep } from './store.js';
+export type {
+  CachedContent,
+  CallEdge,
+  CodeEdges,
+  ContextStore,
+  CreateContextStoreOptions,
+  GrepHit,
+  GrepOptions,
+  GrepScope,
+  ImportEdge,
+  IndexKey,
+  SymbolEntry,
+  SymbolKind,
+} from './store.js';
 
 // ============================================================
 // wrapWithCache — adds read-through caching to any SourceAdapter
@@ -387,40 +60,19 @@ import type {
   RepoTree,
 } from '@verevoir/sources';
 
-/** `@verevoir/sources` >= 0.11 widened `ReadFileResult` to a
- * discriminated union — `{kind:'found', content, sha}` or
- * `{kind:'binary', mediaType, size, bytes}` — instead of always
- * `{content, sha}` (see that package's CHANGELOG). This package's own
- * devDependency pins an older sources release whose bundled `.d.ts`
- * predates `kind`, so the imported `ReadFileResult` type above still
- * types as the pre-0.11 shape here, even though any real adapter at
- * runtime (peerDependency `*` on `@verevoir/sources`) may return
- * either. These two helpers read and attach `kind` through a narrow
- * local cast rather than widening the type import or bumping the
- * devDependency (out of scope for this fix). A result with no `kind`
- * at all (an adapter on sources < 0.11, which never returns binary)
- * is treated as `'found'`, matching that version's only behaviour. */
-function isNonFoundReadResult(result: ReadFileResult): boolean {
+type FoundReadResult = Extract<ReadFileResult, { kind: 'found' }>;
+
+/** Whether a read gave text. A result with no `kind`, from an adapter on `@verevoir/sources` before 0.11 (the peer
+ * range is `*`), never returns binary, so it counts as found. */
+function isFoundReadResult(result: ReadFileResult): result is FoundReadResult {
   const kind = (result as { kind?: unknown }).kind;
-  return kind !== undefined && kind !== 'found';
+  return kind === undefined || kind === 'found';
 }
 
-/** Build a cache-hit `ReadFileResult` carrying the same `kind:
- * 'found'` tag a live fetch would. Only ever called from a path that
- * is about to serve cached content, which `readFile` below only ever
- * populates with the `'found'` variant — so a hit and a miss have
- * the identical shape. */
+/** A cache hit, tagged `found` as a live fetch's text is: the cache holds only found results. */
 function foundReadResult(content: string, sha: string): ReadFileResult {
-  return { kind: 'found', content, sha } as unknown as ReadFileResult;
+  return { kind: 'found', content, sha };
 }
-
-/** Default ms-window during which the wrapper serves cache without
- * asking the source whether the held version is still current.
- * 10s is the starting position — long enough to cover a tool-loop's
- * burst of correlated reads, short enough that the cheap upstream
- * ping doesn't pile up. Per-call override via `validationTtlMs`.
- * It's a dial; tune from observed cost vs staleness, not theory. */
-export const DEFAULT_VALIDATION_TTL_MS = 10_000;
 
 export interface WrapWithCacheOptions {
   /** Store to read/write. Defaults to the module's singleton. */
@@ -496,7 +148,7 @@ export function wrapWithCache(
         // Stale — fall through to fetch.
       }
       const result = await source.readFile(env, sourceUrl, path, ref);
-      if (isNonFoundReadResult(result)) {
+      if (!isFoundReadResult(result)) {
         // 'binary' (or any future non-text kind) -- never decoded to a
         // string, so there is no `content` to cache. Pass the result
         // straight through; the caller sees the real discriminant
@@ -787,7 +439,7 @@ export async function warmSource(
       try {
         const result = await adapter.readFile(env, sourceUrl, path, ref);
         // 'binary' (sources >= 0.11): never decoded, so never warmed.
-        if (isNonFoundReadResult(result)) continue;
+        if (!isFoundReadResult(result)) continue;
         if (looksBinary(result.content)) continue;
         store.setContent(key, result.content, result.sha);
       } catch {
@@ -864,7 +516,7 @@ export async function grepSource(
         const r = await adapter.readFile(env, sourceUrl, itemId, options.ref);
         // 'binary' (sources >= 0.11): never decoded, so never warmed or
         // matched against — same as the unreadable case below.
-        if (!isNonFoundReadResult(r) && !looksBinary(r.content)) {
+        if (isFoundReadResult(r) && !looksBinary(r.content)) {
           store.setContent(key, r.content, r.sha);
           content = r.content;
         }
@@ -902,229 +554,4 @@ export async function grepSource(
     }
   }
   return hits;
-}
-
-// ============================================================
-// wrapWorkflowWithCache — read-through caching for a WorkflowAdapter
-// ============================================================
-
-import type {
-  WorkflowAdapter,
-  WorkflowEnv,
-  Card,
-  Column,
-  Comment,
-  CardFilter,
-  CardCreate,
-  CardPatch,
-  CustomFieldDef,
-} from '@verevoir/workflows';
-
-/** Workflow entries share the source cache so that park/restore
- * (`serialize` / `createContextStore({ serialized })`) snapshots
- * board state for free, alongside file content. A board has no
- * ref/commit concept, so every entry for a board lives under the
- * `(boardUrl, '')` keyspace; the per-card freshness handle
- * (`Card.lastActivity`) rides in `CachedContent.version`, exactly
- * as a git blob sha does for files. The `itemId` namespaces the
- * entity kind within the board so the kinds can't collide and bulk
- * invalidation can target list views. */
-const WF_VERSION = '';
-const wfCardItem = (cardId: string): string => `card:${cardId}`;
-const wfCommentsItem = (cardId: string): string => `comments:${cardId}`;
-const WF_COLUMNS_ITEM = 'columns';
-const WF_CUSTOM_FIELDS_ITEM = 'customFields';
-/** Stable, order-independent key for a `listCards` filter so the
- * same filter hits the same cache entry and different filters don't
- * clobber each other. */
-function wfCardsItem(filter?: CardFilter): string {
-  if (!filter) return 'cards:all';
-  const parts = [
-    filter.columnId ?? '',
-    filter.assigneeId ?? '',
-    filter.labelId ?? '',
-    filter.parentId ?? '',
-    filter.includeBody === false ? 'nb' : 'b',
-    filter.limit != null ? `l${filter.limit}` : '',
-  ];
-  return `cards:${parts.join('|')}`;
-}
-
-export interface WrapWorkflowWithCacheOptions {
-  /** Store to read/write. Defaults to the module's singleton. */
-  store?: ContextStore;
-  /** Window during which a cached entry is served without asking the
-   * source whether it's still current. Default 10s (shared with the
-   * source wrapper). For `getCard`, past the window the wrapper calls
-   * `isCardFresh`; for list reads (no per-list freshness primitive)
-   * the window elapsing forces a re-fetch. */
-  validationTtlMs?: number;
-  /** Clock injection for tests. Defaults to `Date.now`. */
-  now?: () => number;
-}
-
-/** Returns a `WorkflowAdapter`-shaped facade that reads through the
- * `ContextStore` — the workflow twin of `wrapWithCache`. The whole
- * point: board state lands in the same store as file content, so a
- * stateless host parks both with one `serialize()` and picks them up
- * by id (STDIO-92 → STDIO-97), resuming warm without re-fetching.
- *
- * - **`getCard`**: read-through-with-validation. Cache hit inside the
- *   grace window serves immediately; past it, `isCardFresh` (against
- *   the held `Card.lastActivity`) decides serve-vs-refetch — the same
- *   contract the `WorkflowAdapter` exposes for exactly this purpose.
- * - **`listColumns` / `listCards` / `listComments` / `listCustomFields`**:
- *   TTL-only caching. There is no per-list freshness primitive, so
- *   within the window the cached list is served and past it it's
- *   re-fetched. A restored or aged list can therefore lag the source
- *   until the window expires — acceptable for the host's
- *   orient-on-summaries-then-detail (headers-first) pattern; the
- *   restore-time freshness policy is STDIO-97's concern.
- * - **Writes** (`createCard` / `updateCard` / `moveCard` / `addComment`):
- *   pass through, then invalidate what the write could have changed —
- *   the touched card plus every list view (membership/order can shift),
- *   or the card's comments. Keeps a same-process read-after-write
- *   honest without a freshness round-trip.
- *
- * Returned cards/lists are JSON-decoded fresh on every read, so the
- * cache can't be mutated through a returned reference. Cross-surface
- * invalidation (a Notion DB-row write dropping the source-cache entry
- * for that page) is a separate, deferred concern.
- */
-export function wrapWorkflowWithCache(
-  adapter: WorkflowAdapter,
-  options: WrapWorkflowWithCacheOptions = {}
-): WorkflowAdapter {
-  const store = options.store ?? contextStore;
-  const ttl = options.validationTtlMs ?? DEFAULT_VALIDATION_TTL_MS;
-  const now = options.now ?? Date.now;
-
-  /** TTL-only read-through for the list-shaped reads: serve the cached
-   * JSON within the window, else fetch + repopulate. */
-  async function ttlCached<T>(
-    boardUrl: string,
-    itemId: string,
-    fetcher: () => Promise<T>
-  ): Promise<T> {
-    const key = { sourceId: boardUrl, version: WF_VERSION, itemId };
-    const cached = store.getCached(key);
-    if (cached !== undefined && now() - cached.cachedAt < ttl) {
-      return JSON.parse(cached.content) as T;
-    }
-    const fresh = await fetcher();
-    store.setContent(key, JSON.stringify(fresh), '', now);
-    return fresh;
-  }
-
-  /** Drop every list-view entry for a board. A card write can change
-   * list membership or ordering, so the cached lists (and columns,
-   * for moves/creates) must go even though the individual card entry
-   * is handled separately. */
-  function invalidateLists(boardUrl: string): void {
-    for (const itemId of store.listIndexedItems(boardUrl, WF_VERSION)) {
-      if (itemId.startsWith('cards:') || itemId === WF_COLUMNS_ITEM) {
-        store.invalidateItem({ sourceId: boardUrl, version: WF_VERSION, itemId });
-      }
-    }
-  }
-
-  return {
-    async listColumns(env: WorkflowEnv, boardUrl: string): Promise<Column[]> {
-      return ttlCached<Column[]>(boardUrl, WF_COLUMNS_ITEM, () =>
-        adapter.listColumns(env, boardUrl)
-      );
-    },
-    async listCards(env: WorkflowEnv, boardUrl: string, filter?: CardFilter): Promise<Card[]> {
-      return ttlCached<Card[]>(boardUrl, wfCardsItem(filter), () =>
-        adapter.listCards(env, boardUrl, filter)
-      );
-    },
-    async getCard(env: WorkflowEnv, boardUrl: string, cardId: string): Promise<Card> {
-      const key = { sourceId: boardUrl, version: WF_VERSION, itemId: wfCardItem(cardId) };
-      const cached = store.getCached(key);
-      if (cached !== undefined) {
-        const age = now() - cached.cachedAt;
-        if (age < ttl) {
-          return JSON.parse(cached.content) as Card;
-        }
-        // Past the grace window — validate the held lastActivity.
-        const fresh = await adapter.isCardFresh(env, boardUrl, cardId, cached.version);
-        if (fresh) {
-          store.touch(key, now);
-          return JSON.parse(cached.content) as Card;
-        }
-        // Stale — fall through to re-fetch.
-      }
-      const card = await adapter.getCard(env, boardUrl, cardId);
-      store.setContent(key, JSON.stringify(card), card.lastActivity ?? '', now);
-      return card;
-    },
-    async isCardFresh(
-      env: WorkflowEnv,
-      boardUrl: string,
-      cardId: string,
-      version: string
-    ): Promise<boolean> {
-      return adapter.isCardFresh(env, boardUrl, cardId, version);
-    },
-    async createCard(
-      env: WorkflowEnv,
-      boardUrl: string,
-      columnId: string,
-      fields: CardCreate
-    ): Promise<Card> {
-      const card = await adapter.createCard(env, boardUrl, columnId, fields);
-      store.setContent(
-        { sourceId: boardUrl, version: WF_VERSION, itemId: wfCardItem(card.id) },
-        JSON.stringify(card),
-        card.lastActivity ?? '',
-        now
-      );
-      invalidateLists(boardUrl);
-      return card;
-    },
-    async updateCard(
-      env: WorkflowEnv,
-      boardUrl: string,
-      cardId: string,
-      patch: CardPatch
-    ): Promise<void> {
-      await adapter.updateCard(env, boardUrl, cardId, patch);
-      store.invalidateItem({ sourceId: boardUrl, version: WF_VERSION, itemId: wfCardItem(cardId) });
-      invalidateLists(boardUrl);
-    },
-    async moveCard(
-      env: WorkflowEnv,
-      boardUrl: string,
-      cardId: string,
-      toColumnId: string
-    ): Promise<void> {
-      await adapter.moveCard(env, boardUrl, cardId, toColumnId);
-      store.invalidateItem({ sourceId: boardUrl, version: WF_VERSION, itemId: wfCardItem(cardId) });
-      invalidateLists(boardUrl);
-    },
-    async listComments(env: WorkflowEnv, boardUrl: string, cardId: string): Promise<Comment[]> {
-      return ttlCached<Comment[]>(boardUrl, wfCommentsItem(cardId), () =>
-        adapter.listComments(env, boardUrl, cardId)
-      );
-    },
-    async addComment(
-      env: WorkflowEnv,
-      boardUrl: string,
-      cardId: string,
-      body: string
-    ): Promise<void> {
-      await adapter.addComment(env, boardUrl, cardId, body);
-      store.invalidateItem({
-        sourceId: boardUrl,
-        version: WF_VERSION,
-        itemId: wfCommentsItem(cardId),
-      });
-    },
-    async listCustomFields(env: WorkflowEnv, boardUrl: string): Promise<CustomFieldDef[]> {
-      return ttlCached<CustomFieldDef[]>(boardUrl, WF_CUSTOM_FIELDS_ITEM, () =>
-        adapter.listCustomFields(env, boardUrl)
-      );
-    },
-  };
 }

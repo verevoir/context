@@ -180,12 +180,10 @@ describe('warmSource (generic, adapter-driven)', () => {
   });
 });
 
-/** `@verevoir/sources` >= 0.11's real `readFile` shape -- a
- * discriminated union on `kind`, rather than the bare `{content,
- * sha}` this package's devDependency (an older sources release)
- * still types. Fixtures for this behaviour return the real >= 0.11
- * shape and are cast to `SourceAdapter`, the same way `mockAdapter`
- * above is cast for its own loosely-typed stub. */
+/** Fixtures in `@verevoir/sources` >= 0.11's `readFile` shape, a
+ * discriminated union on `kind`, given as plain values and cast to
+ * `SourceAdapter`, the same way `mockAdapter` above is cast for its
+ * own loosely-typed stub. */
 type V11Fixture = { content: string } | { binary: true; mediaType: string; size: number };
 
 function v11Adapter(files: Record<string, V11Fixture>): SourceAdapter {

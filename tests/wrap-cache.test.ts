@@ -417,13 +417,9 @@ describe('wrapWithCache — pass-throughs', () => {
   });
 });
 
-/** `@verevoir/sources` >= 0.11's real `ReadFileResult` shape —
+/** `@verevoir/sources` >= 0.11's `ReadFileResult` shape,
  * `{kind:'found', content, sha}` or `{kind:'binary', mediaType, size,
- * bytes}`. This package's devDependency pins an older sources release
- * whose bundled `.d.ts` predates `kind` (see src/index.ts's own
- * local-cast comment for why), so this fixture's `>= 0.11` members
- * are typed locally rather than imported, and cast through `unknown`
- * when handed to a mock typed against the older `ReadFileResult`. */
+ * bytes}`, written out so each fixture says what it hands the mock. */
 type FoundResultV11 = { kind: 'found'; content: string; sha: string };
 type BinaryResultV11 = { kind: 'binary'; mediaType: string; size: number; bytes: Uint8Array };
 
