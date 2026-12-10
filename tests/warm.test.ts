@@ -9,6 +9,7 @@ import {
   type ContextStore,
 } from '../src/index.js';
 import type { SourceAdapter, ReadFileResult, RepoTree, TreeEntry } from '@verevoir/sources';
+import { SourceApiError } from '@verevoir/sources';
 
 /** `warmSource` is the one cache-warming mechanism for every file
  * source — what varies per source is only how files are enumerated +
@@ -70,6 +71,43 @@ beforeEach(() => {
 });
 
 describe('warmSource (generic, adapter-driven)', () => {
+  it.each([false, true])(
+    'returns tree truncation (%s) even with no eligible files',
+    async (truncated) => {
+      const adapter = mockAdapter({});
+      adapter.getRepoTree = async () => ({ entries: [], truncated });
+
+      expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated, failed: {} });
+    }
+  );
+
+  it('preserves truncation while warming the available files', async () => {
+    const adapter = mockAdapter({ 'a.ts': { content: 'available' } });
+    const getTree = adapter.getRepoTree.bind(adapter);
+    adapter.getRepoTree = async (...args) => ({ ...(await getTree(...args)), truncated: true });
+
+    expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated: true, failed: {} });
+    expect(store.getContent({ sourceId: URL, version: '', itemId: 'a.ts' })).toBe('available');
+  });
+
+  it("counts the eligible files whose read threw by the failure's kind, and warms the rest", async () => {
+    const adapter = mockAdapter(
+      { 'a.ts': { content: 'alpha' }, 'b.ts': { content: 'beta' }, 'c.ts': { content: 'gamma' } },
+      async (path) => {
+        if (path === 'b.ts')
+          throw new SourceApiError('rate limited', 429, undefined, { kind: 'rate-limited' });
+        if (path === 'c.ts') throw new Error('no kind');
+      }
+    );
+
+    expect(await warmSource(adapter, ENV, URL, { store })).toEqual({
+      truncated: false,
+      failed: { 'rate-limited': 1, other: 1 },
+    });
+    expect(store.getContent({ sourceId: URL, version: '', itemId: 'a.ts' })).toBe('alpha');
+    expect(store.getContent({ sourceId: URL, version: '', itemId: 'b.ts' })).toBeUndefined();
+  });
+
   it('warms text blobs, skips binary + oversized, then grep finds matches', async () => {
     const adapter = mockAdapter({
       'a.ts': { content: 'has needle here' },

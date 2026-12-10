@@ -58,6 +58,7 @@ import type {
   ReadFileResult,
   DirEntry,
   RepoTree,
+  SourceFailureKind,
 } from '@verevoir/sources';
 
 type FoundReadResult = Extract<ReadFileResult, { kind: 'found' }>;
@@ -333,6 +334,29 @@ function matchesAnyGlob(path: string, globs: readonly string[]): boolean {
   return globs.some((g) => globToRegExp(g).test(path));
 }
 
+/** The kind a source adapter's failure carries (`SourceApiError.kind`), or
+ * `other` for an error that carries none. Read by shape, so the root does
+ * not load `@verevoir/sources` at runtime. */
+function failureKind(err: unknown): SourceFailureKind {
+  const kind = (err as { kind?: unknown } | null)?.kind;
+  return typeof kind === 'string' ? (kind as SourceFailureKind) : 'other';
+}
+
+/** What a completed warm pass can say about how complete it was. */
+export interface WarmSourceResult {
+  /** True when the source adapter returned an incomplete tree. This
+   * describes enumeration, not files skipped by filters or read errors. */
+  truncated: boolean;
+  /** The eligible files whose read threw, counted by the failure's kind
+   * (`@verevoir/sources`' `SourceApiError.kind`; `other` for an error that
+   * carries none), since each kind has its own remedy: `not-found` is a
+   * file removed since the tree was listed, `refused` a token to mend,
+   * `rate-limited` a wait. None of them is warmed. Empty when every read
+   * succeeded. Binary files and files skipped by `include`, `exclude` or
+   * size are not counted. */
+  failed: Partial<Record<SourceFailureKind, number>>;
+}
+
 export interface WarmSourceOptions {
   /** Store to warm. Defaults to the module's singleton. */
   store?: ContextStore;
@@ -412,13 +436,28 @@ function eligibleBlobs(tree: RepoTree, options: WarmSourceOptions): string[] {
  * pair — a long-session consumer warms up front (whole tree or a
  * chosen prefix) and every later op is a pure cache hit. One-shot
  * cold ops (`grepSource`) are lazy instead: they read only as much of
- * the tree as the result needs. */
+ * the tree as the result needs.
+ *
+ * **Return value.** Resolves to a {@link WarmSourceResult}.
+ * `truncated` is `true` exactly when the adapter's `getRepoTree`
+ * reported an incomplete tree (e.g. the host capped the listing), and
+ * `false` otherwise — including when the tree is empty or no file is
+ * eligible. When it is `true`, files beyond the cap were never
+ * enumerated, so the store is only partially warmed and `grep` /
+ * `findSymbols` results may be missing matches: surface this to the
+ * user. A `prefix` filters the tree after it is listed, so warming
+ * again with one does not recover what the listing left out. The flag
+ * describes enumeration only; files skipped by `include` / `exclude`,
+ * binary or oversized files, and read failures do not set it.
+ * `failed` counts the reads that threw by kind, so a warm in which every
+ * read failed is told apart from a complete one, and a removed file from
+ * a refused or rate-limited source. */
 export async function warmSource(
   adapter: SourceAdapter,
   env: SourceEnv,
   sourceUrl: string,
   options: WarmSourceOptions = {}
-): Promise<void> {
+): Promise<WarmSourceResult> {
   const store = options.store ?? contextStore;
   const ref = options.ref;
   const version = ref ?? '';
@@ -428,6 +467,7 @@ export async function warmSource(
   const blobs = eligibleBlobs(tree, options);
 
   let next = 0;
+  const failed: Partial<Record<SourceFailureKind, number>> = {};
   async function worker(): Promise<void> {
     while (next < blobs.length) {
       const path = blobs[next++];
@@ -439,13 +479,15 @@ export async function warmSource(
         if (!isFoundReadResult(result)) continue;
         if (looksBinary(result.content)) continue;
         store.setContent(key, result.content, result.sha);
-      } catch {
-        // Raced (file changed/removed since enumeration) or unreadable.
+      } catch (err) {
+        const kind = failureKind(err);
+        failed[kind] = (failed[kind] ?? 0) + 1;
       }
     }
   }
   const workers = Math.max(1, Math.min(concurrency, blobs.length || 1));
   await Promise.all(Array.from({ length: workers }, () => worker()));
+  return { truncated: tree.truncated, failed };
 }
 
 /** Cold grep over any file source — *lazily*. Files are processed in

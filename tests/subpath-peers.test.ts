@@ -56,6 +56,7 @@ const ROOT_EXPORTS = [
   'SymbolEntry',
   'SymbolKind',
   'WarmSourceOptions',
+  'WarmSourceResult',
   'WrapWithCacheOptions',
   'contextStore',
   'createContextStore',

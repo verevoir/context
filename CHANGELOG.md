@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.0 — 2026-12-10
+
+- **`warmSource` returns `WarmSourceResult` (`{ truncated: boolean; failed: Partial<Record<SourceFailureKind, number>> }`)** from the generic, fs, github, and gitlab APIs: `truncated` preserves the source tree's enumeration flag even for empty or filtered trees, and `failed` counts the eligible files whose read threw by the failure's kind (`SourceApiError.kind`, `other` where an error carries none), so a warm in which every read failed is told apart from a complete one, and a removed file from a refused or rate-limited source. Files skipped by filters or size, and binary files, are in neither. Typing change: consumers explicitly returning `Promise<void>` must discard the result or adopt `Promise<WarmSourceResult>`; ordinary await-and-discard usage remains valid.
+
 ## 0.17.1 — 2026-12-10
 
 - **Tests: each binary guard in `warmSource` and `grepSource` is held by a test that fails without it.** The test adapter's binary result also carries a stray text holding the search word, so only its `kind` can skip it. No change to behaviour.
