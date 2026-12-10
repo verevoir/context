@@ -44,7 +44,7 @@ describe('@verevoir/context/fs warmSource (wiring)', () => {
       truncated: true,
     });
     try {
-      expect(await warmSource(ENV, root, { store })).toEqual({ truncated: true, failed: 0 });
+      expect(await warmSource(ENV, root, { store })).toEqual({ truncated: true, failed: {} });
     } finally {
       tree.mockRestore();
     }
@@ -58,7 +58,7 @@ describe('cold find_symbol — warmSource + findSymbols', () => {
   });
 
   it('reports a warm of the whole folder as complete: not truncated, no read failed', async () => {
-    expect(await warmSource(ENV, root, { store })).toEqual({ truncated: false, failed: 0 });
+    expect(await warmSource(ENV, root, { store })).toEqual({ truncated: false, failed: {} });
   });
 
   it('finds a symbol defined in a file that was never read, after warming', async () => {

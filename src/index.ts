@@ -58,6 +58,7 @@ import type {
   ReadFileResult,
   DirEntry,
   RepoTree,
+  SourceFailureKind,
 } from '@verevoir/sources';
 
 type FoundReadResult = Extract<ReadFileResult, { kind: 'found' }>;
@@ -333,16 +334,27 @@ function matchesAnyGlob(path: string, globs: readonly string[]): boolean {
   return globs.some((g) => globToRegExp(g).test(path));
 }
 
+/** The kind a source adapter's failure carries (`SourceApiError.kind`), or
+ * `other` for an error that carries none. Read by shape, so the root does
+ * not load `@verevoir/sources` at runtime. */
+function failureKind(err: unknown): SourceFailureKind {
+  const kind = (err as { kind?: unknown } | null)?.kind;
+  return typeof kind === 'string' ? (kind as SourceFailureKind) : 'other';
+}
+
 /** What a completed warm pass can say about how complete it was. */
 export interface WarmSourceResult {
   /** True when the source adapter returned an incomplete tree. This
    * describes enumeration, not files skipped by filters or read errors. */
   truncated: boolean;
-  /** How many eligible files' reads threw (changed or removed since the
-   * tree was listed, refused, or the source unreachable); none of them
-   * is warmed. Binary files and files skipped by `include`, `exclude` or
+  /** The eligible files whose read threw, counted by the failure's kind
+   * (`@verevoir/sources`' `SourceApiError.kind`; `other` for an error that
+   * carries none), since each kind has its own remedy: `not-found` is a
+   * file removed since the tree was listed, `refused` a token to mend,
+   * `rate-limited` a wait. None of them is warmed. Empty when every read
+   * succeeded. Binary files and files skipped by `include`, `exclude` or
    * size are not counted. */
-  failed: number;
+  failed: Partial<Record<SourceFailureKind, number>>;
 }
 
 export interface WarmSourceOptions {
@@ -437,8 +449,9 @@ function eligibleBlobs(tree: RepoTree, options: WarmSourceOptions): string[] {
  * again with one does not recover what the listing left out. The flag
  * describes enumeration only; files skipped by `include` / `exclude`,
  * binary or oversized files, and read failures do not set it.
- * `failed` counts the reads that threw, so a warm in which every read
- * failed is told apart from a complete one. */
+ * `failed` counts the reads that threw by kind, so a warm in which every
+ * read failed is told apart from a complete one, and a removed file from
+ * a refused or rate-limited source. */
 export async function warmSource(
   adapter: SourceAdapter,
   env: SourceEnv,
@@ -454,7 +467,7 @@ export async function warmSource(
   const blobs = eligibleBlobs(tree, options);
 
   let next = 0;
-  let failed = 0;
+  const failed: Partial<Record<SourceFailureKind, number>> = {};
   async function worker(): Promise<void> {
     while (next < blobs.length) {
       const path = blobs[next++];
@@ -466,9 +479,9 @@ export async function warmSource(
         if (!isFoundReadResult(result)) continue;
         if (looksBinary(result.content)) continue;
         store.setContent(key, result.content, result.sha);
-      } catch {
-        // Raced (file changed/removed since enumeration) or unreadable.
-        failed++;
+      } catch (err) {
+        const kind = failureKind(err);
+        failed[kind] = (failed[kind] ?? 0) + 1;
       }
     }
   }

@@ -84,7 +84,7 @@ describe('@verevoir/context/gitlab warmSource (wiring)', () => {
     try {
       expect(
         await warmSource({ token: 'x', forkOrg: '' }, REPO, { store: createContextStore() })
-      ).toEqual({ truncated: true, failed: 0 });
+      ).toEqual({ truncated: true, failed: {} });
     } finally {
       tree.mockRestore();
     }
