@@ -1,12 +1,12 @@
 # @verevoir/context
 
-In-process content + symbol cache for LLM context windows. Keyed `(sourceId, version, itemId)`. Tree-sitter symbol extraction + grep + a cached-read bridge to `@verevoir/sources`, all as optional subpath imports.
+In-process content + symbol cache for LLM context windows. Keyed `(sourceId, version, itemId)`. Tree-sitter symbol extraction, grep and a cached-read bridge to `@verevoir/sources`; see Subpaths below.
 
 ## Purpose
 
 Lets an LLM agent navigate a codebase (or any versioned content source) without re-fetching the same files every turn. The cache is purpose-built for LLM-context flows: lazy population, cheap repeated lookups, symbol-aware indexing for files where that helps.
 
-Pairs naturally with `@verevoir/sources` for the read side, but does not require it — consumers can populate the store from any source.
+Pairs naturally with `@verevoir/sources` for the read side, but consumers can populate the store from any source.
 
 ## Most consumers reach this via MCP
 
@@ -16,23 +16,28 @@ Direct in-process use (below) is for: writing your own MCP server, customising `
 
 ## Subpaths
 
-- `@verevoir/context` — `ContextStore` (content + symbol cache), `grep`, `wrapWithCache` decorator over any `SourceAdapter`, `wrapWorkflowWithCache` decorator over any `@verevoir/workflows` `WorkflowAdapter` (board reads share the same store, so they park/restore with `serialize()`), the generic `warmSource(adapter, env, sourceUrl, options)` / `grepSource` cold-search primitives (enumerate via `getRepoTree`, bounded-concurrency reads into the store, skipping binary + oversized; `WarmSourceOptions` = `store` / `ref` / `concurrency` (default 8) / `prefix` / `include` / `exclude`; see Cold ops below), key + symbol types. No external dependencies. Optional peer dep on `@verevoir/workflows` (type-only unless `wrapWorkflowWithCache` is called).
-- `@verevoir/context/code` — tree-sitter `parseCode` (symbols + import/call edges), `parseSymbols`, `detectLanguage`, `findSymbols` / `edgesForItem` over the store. Languages: TypeScript/TSX/JavaScript, Python, Java, C#, Go, Scala, C, C++. Optional peer deps on the tree-sitter grammar packages.
-- `@verevoir/context/github` — `wrapWithCache(github)` drop-in, plus github bindings of `warmSource` / `grepSource` (cold grep — lazy, early-terminating, optionally prefix-scoped). Optional peer dep on `@verevoir/sources@^0.4.0`.
-- `@verevoir/context/gitlab` — `wrapWithCache(gitlab)` drop-in, plus gitlab bindings of `warmSource` / `grepSource` (cold grep — lazy, early-terminating, optionally prefix-scoped), and re-exported `isGitlabUrl` / `parseGitlabProjectUrl` so a router routes and reads through one import. The adapter's host allowlist (gitlab.com + `GITLAB_HOSTS`, HTTPS only) and token handling apply unchanged behind the cache. Optional peer dep on `@verevoir/sources@^0.9.0`.
-- `@verevoir/context/fs` — `wrapWithCache(fs)` drop-in, plus fs bindings of `warmSource` / `grepSource` (cold grep — lazy, early-terminating, optionally prefix-scoped). Optional peer dep on `@verevoir/sources@^0.4.0`.
-- `@verevoir/context/notion` — `wrapWithCache(notion)` drop-in. Optional peer dep on `@verevoir/sources@^0.4.0` + transitively on `@notionhq/client`.
-- `@verevoir/context/concept-network` — file-backed concept-link accumulator: claim/concept store with provenance + timestamps, a materialised-on-read graph, recurrence (weighted by source independence), and a time-ordered trail with pluggable `TopicMatcher` / `TensionDetector` seams. No runtime deps (Node `fs`/`path`).
+Every peer dependency is optional. "Declarations name" below lists the peers referred to by the `.d.ts` files each subpath reaches: a consumer that type-checks every declaration file (`skipLibCheck: false`) must install them.
+
+- `@verevoir/context` — `ContextStore` (content + symbol cache), `grep`, `wrapWithCache` decorator over any `SourceAdapter`, the generic `warmSource(adapter, env, sourceUrl, options)` / `grepSource` cold-search primitives (enumerate via `getRepoTree`, bounded-concurrency reads into the store, skipping binary + oversized; `WarmSourceOptions` = `store` / `ref` / `concurrency` (default 8) / `prefix` / `include` / `exclude`; see Cold ops below), key + symbol types. Imports no package when it runs. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/code` — tree-sitter `parseCode` (symbols + import/call edges), `parseSymbols`, `detectLanguage`, `findSymbols` / `edgesForItem` over the store. Languages: TypeScript/TSX/JavaScript, Python, Java, C#, Go, Scala, C, C++. When it runs it imports `tree-sitter` and every grammar the Install command lists. Declarations name: no peer.
+- `@verevoir/context/github` — `wrapWithCache(github)` drop-in, plus github bindings of `warmSource` / `grepSource` (cold grep — lazy, early-terminating, optionally prefix-scoped). Declarations name: `@verevoir/sources`.
+- `@verevoir/context/gitlab` — `wrapWithCache(gitlab)` drop-in, plus gitlab bindings of `warmSource` / `grepSource` (cold grep — lazy, early-terminating, optionally prefix-scoped), and re-exported `isGitlabUrl` / `parseGitlabProjectUrl` so a router routes and reads through one import. The adapter's host allowlist (gitlab.com + `GITLAB_HOSTS`, HTTPS only) and token handling apply unchanged behind the cache. Needs `@verevoir/sources@^0.9.0`. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/fs` — `wrapWithCache(fs)` drop-in, plus fs bindings of `warmSource` / `grepSource` (cold grep — lazy, early-terminating, optionally prefix-scoped). Declarations name: `@verevoir/sources`.
+- `@verevoir/context/notion` — `wrapWithCache(notion)` drop-in. Declarations name: `@verevoir/sources`.
+- `@verevoir/context/concept-network` — file-backed concept-link accumulator: claim/concept store with provenance + timestamps, a materialised-on-read graph, recurrence (weighted by source independence), and a time-ordered trail with pluggable `TopicMatcher` / `TensionDetector` seams. Imports only Node's `fs` / `path`. Declarations name: no peer.
+- `@verevoir/context/workflows` — `wrapWorkflowWithCache` and `WrapWorkflowWithCacheOptions` (see Caching a workflow source below). Declarations name: `@verevoir/workflows`.
 
 ## Install
 
 ```bash
 npm install @verevoir/context
-# Optional add-ons:
-npm install tree-sitter tree-sitter-typescript tree-sitter-javascript
-# + any of: tree-sitter-python tree-sitter-java tree-sitter-c-sharp tree-sitter-go tree-sitter-scala tree-sitter-c tree-sitter-cpp
+# Peers: add those the subpaths you import need.
 npm install @verevoir/sources
+npm install @verevoir/workflows
+npm install tree-sitter tree-sitter-typescript tree-sitter-javascript tree-sitter-python tree-sitter-java tree-sitter-c-sharp tree-sitter-go tree-sitter-scala tree-sitter-c tree-sitter-cpp
 ```
+
+The root alone runs with no peer installed; type-checking its declarations with `skipLibCheck: false` needs the peers its Subpaths entry names. For the other subpaths, see Subpaths.
 
 ## Canonical usage
 
@@ -76,6 +81,16 @@ const syms = findSymbols('Auth', { sources: [{ sourceId: '...', version: '' }] }
 
 `wrapWorkflowWithCache(adapter, { store?, validationTtlMs?, now? })` is the workflow twin of `wrapWithCache` — a `WorkflowAdapter`-shaped facade backed by the same `ContextStore`, so board state parks/restores with `serialize()` alongside file content.
 
+```ts
+import { wrapWorkflowWithCache } from '@verevoir/context/workflows';
+import { notion } from '@verevoir/workflows/notion';
+
+const cached = wrapWorkflowWithCache(notion);
+await cached.getCard(env, boardUrl, cardId);
+```
+
+For an isolated store, take `createContextStore` from the root; type-checking the root's declarations needs the peers its Subpaths entry names.
+
 - `getCard` is read-through-with-validation: past the TTL window it validates the held `Card.lastActivity` via the adapter's `isCardFresh`.
 - The list reads (`listColumns` / `listCards` / `listComments` / `listCustomFields`) are TTL-only cached (no per-list freshness primitive); `listCards` is keyed per filter.
 - Writes pass through and invalidate the touched card plus the list views (or, for a comment write, the card's comments).
@@ -104,7 +119,7 @@ interface SymbolEntry {
 
 ## Per-instance + singleton
 
-Default singleton `contextStore` shared across imports. Isolated instances via `createContextStore()`. `grep`, `findSymbols`, `cachedReadFile` accept a `store` option to target an isolated instance.
+Default singleton `contextStore` shared across imports. Isolated instances via `createContextStore()`. `grep`, `findSymbols`, `wrapWithCache`, `wrapWorkflowWithCache` accept a `store` option to target an isolated instance.
 
 ## What this is NOT
 

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { createContextStore, wrapWorkflowWithCache } from '../src/index.js';
+import { createContextStore } from '../src/index.js';
+import { wrapWorkflowWithCache } from '../src/workflows/index.js';
 import type { WorkflowAdapter, Card, Column } from '@verevoir/workflows';
 
 /** STDIO-43: `wrapWorkflowWithCache` is the workflow twin of
