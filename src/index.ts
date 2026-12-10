@@ -60,6 +60,20 @@ import type {
   RepoTree,
 } from '@verevoir/sources';
 
+type FoundReadResult = Extract<ReadFileResult, { kind: 'found' }>;
+
+/** Whether a read gave text. A result with no `kind`, from an adapter on `@verevoir/sources` before 0.11 (the peer
+ * range is `*`), never returns binary, so it counts as found. */
+function isFoundReadResult(result: ReadFileResult): result is FoundReadResult {
+  const kind = (result as { kind?: unknown }).kind;
+  return kind === undefined || kind === 'found';
+}
+
+/** A cache hit, tagged `found` as a live fetch's text is: the cache holds only found results. */
+function foundReadResult(content: string, sha: string): ReadFileResult {
+  return { kind: 'found', content, sha };
+}
+
 export interface WrapWithCacheOptions {
   /** Store to read/write. Defaults to the module's singleton. */
   store?: ContextStore;
@@ -122,18 +136,25 @@ export function wrapWithCache(
         const age = now() - cached.cachedAt;
         if (age < ttl) {
           // Inside the grace window — serve cache without asking.
-          return { content: cached.content, sha: cached.version };
+          return foundReadResult(cached.content, cached.version);
         }
         // Past the grace window — validate before serving.
         const fresh = await source.isFresh(env, sourceUrl, path, cached.version, ref);
         if (fresh) {
           // Refresh cachedAt so we don't recheck on the next read.
           store.touch(key, now);
-          return { content: cached.content, sha: cached.version };
+          return foundReadResult(cached.content, cached.version);
         }
         // Stale — fall through to fetch.
       }
       const result = await source.readFile(env, sourceUrl, path, ref);
+      if (!isFoundReadResult(result)) {
+        // 'binary' (or any future non-text kind) -- never decoded to a
+        // string, so there is no `content` to cache. Pass the result
+        // straight through; the caller sees the real discriminant
+        // instead of a cache entry built from `undefined`.
+        return result;
+      }
       store.setContent(key, result.content, result.sha, now);
       return result;
     },
@@ -416,9 +437,11 @@ export async function warmSource(
       const key = { sourceId: sourceUrl, version, itemId: path };
       if (store.getContent(key) !== undefined) continue;
       try {
-        const { content, sha } = await adapter.readFile(env, sourceUrl, path, ref);
-        if (looksBinary(content)) continue;
-        store.setContent(key, content, sha);
+        const result = await adapter.readFile(env, sourceUrl, path, ref);
+        // 'binary' (sources >= 0.11): never decoded, so never warmed.
+        if (!isFoundReadResult(result)) continue;
+        if (looksBinary(result.content)) continue;
+        store.setContent(key, result.content, result.sha);
       } catch {
         // Raced (file changed/removed since enumeration) or unreadable.
       }
@@ -491,7 +514,9 @@ export async function grepSource(
     if (content === undefined && readable.has(itemId)) {
       try {
         const r = await adapter.readFile(env, sourceUrl, itemId, options.ref);
-        if (!looksBinary(r.content)) {
+        // 'binary' (sources >= 0.11): never decoded, so never warmed or
+        // matched against — same as the unreadable case below.
+        if (isFoundReadResult(r) && !looksBinary(r.content)) {
           store.setContent(key, r.content, r.sha);
           content = r.content;
         }

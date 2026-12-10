@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.0 — 2026-12-10
+
+- **`wrapWithCache`, `warmSource` and `grepSource` read `ReadFileResult` by its `kind`** (`@verevoir/sources` 0.11 and later): a `binary` result is passed through and never cached, warmed or searched, and a cache hit carries `kind: 'found'` as a live read does. A result with no `kind`, from an adapter on an older sources, still counts as found. Before this, a binary read was cached from an `undefined` text.
+- **Bumps the `@verevoir/sources` devDependency `^0.9.0` → `^0.15.0`**, so this package is built and tested against the read shape it handles. The peer range stays `*`.
+
 ## 0.16.0 — 2026-12-09
 
 - **Breaking: `wrapWorkflowWithCache` and `WrapWorkflowWithCacheOptions` moved to `@verevoir/context/workflows`** and are no longer exported by the root. Migration: change the import to `@verevoir/context/workflows`. Each subpath's declarations name only its own peers: the root, `/github`, `/gitlab`, `/fs` and `/notion` name `@verevoir/sources`; `/workflows` names `@verevoir/workflows`; `/code` and `/concept-network` name none.
