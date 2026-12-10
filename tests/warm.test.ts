@@ -76,7 +76,7 @@ describe('warmSource (generic, adapter-driven)', () => {
       const adapter = mockAdapter({});
       adapter.getRepoTree = async () => ({ entries: [], truncated });
 
-      expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated });
+      expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated, failed: 0 });
     }
   );
 
@@ -85,8 +85,21 @@ describe('warmSource (generic, adapter-driven)', () => {
     const getTree = adapter.getRepoTree.bind(adapter);
     adapter.getRepoTree = async (...args) => ({ ...(await getTree(...args)), truncated: true });
 
-    expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated: true });
+    expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated: true, failed: 0 });
     expect(store.getContent({ sourceId: URL, version: '', itemId: 'a.ts' })).toBe('available');
+  });
+
+  it('counts the eligible files whose read threw, and warms the rest', async () => {
+    const adapter = mockAdapter(
+      { 'a.ts': { content: 'alpha' }, 'b.ts': { content: 'beta' } },
+      async (path) => {
+        if (path === 'b.ts') throw new Error('rate_limited');
+      }
+    );
+
+    expect(await warmSource(adapter, ENV, URL, { store })).toEqual({ truncated: false, failed: 1 });
+    expect(store.getContent({ sourceId: URL, version: '', itemId: 'a.ts' })).toBe('alpha');
+    expect(store.getContent({ sourceId: URL, version: '', itemId: 'b.ts' })).toBeUndefined();
   });
 
   it('warms text blobs, skips binary + oversized, then grep finds matches', async () => {

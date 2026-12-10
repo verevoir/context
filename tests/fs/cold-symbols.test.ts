@@ -44,7 +44,7 @@ describe('@verevoir/context/fs warmSource (wiring)', () => {
       truncated: true,
     });
     try {
-      expect(await warmSource(ENV, root, { store })).toEqual({ truncated: true });
+      expect(await warmSource(ENV, root, { store })).toEqual({ truncated: true, failed: 0 });
     } finally {
       tree.mockRestore();
     }
@@ -57,11 +57,15 @@ describe('cold find_symbol — warmSource + findSymbols', () => {
     await write('src/util.ts', 'export function helper() {\n  return 1;\n}\n');
   });
 
+  it('reports a warm of the whole folder as complete: not truncated, no read failed', async () => {
+    expect(await warmSource(ENV, root, { store })).toEqual({ truncated: false, failed: 0 });
+  });
+
   it('finds a symbol defined in a file that was never read, after warming', async () => {
     // Cold: nothing parsed/warmed yet.
     expect(findSymbols('Widget', scope(), { store, match: 'exact' })).toEqual([]);
 
-    expect(await warmSource(ENV, root, { store })).toEqual({ truncated: false });
+    await warmSource(ENV, root, { store });
 
     const hits = findSymbols('Widget', scope(), { store, match: 'exact' });
     expect(hits).toHaveLength(1);

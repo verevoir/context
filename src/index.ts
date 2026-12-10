@@ -333,11 +333,16 @@ function matchesAnyGlob(path: string, globs: readonly string[]): boolean {
   return globs.some((g) => globToRegExp(g).test(path));
 }
 
-/** Metadata from the source tree used by a completed warm pass. */
+/** What a completed warm pass can say about how complete it was. */
 export interface WarmSourceResult {
   /** True when the source adapter returned an incomplete tree. This
    * describes enumeration, not files skipped by filters or read errors. */
   truncated: boolean;
+  /** How many eligible files' reads threw (changed or removed since the
+   * tree was listed, refused, or the source unreachable); none of them
+   * is warmed. Binary files and files skipped by `include`, `exclude` or
+   * size are not counted. */
+  failed: number;
 }
 
 export interface WarmSourceOptions {
@@ -428,9 +433,12 @@ function eligibleBlobs(tree: RepoTree, options: WarmSourceOptions): string[] {
  * eligible. When it is `true`, files beyond the cap were never
  * enumerated, so the store is only partially warmed and `grep` /
  * `findSymbols` results may be missing matches: surface this to the
- * user, or narrow the scope (e.g. a `prefix`) and warm again. The flag
+ * user. A `prefix` filters the tree after it is listed, so warming
+ * again with one does not recover what the listing left out. The flag
  * describes enumeration only; files skipped by `include` / `exclude`,
- * binary or oversized files, and read failures do not set it. */
+ * binary or oversized files, and read failures do not set it.
+ * `failed` counts the reads that threw, so a warm in which every read
+ * failed is told apart from a complete one. */
 export async function warmSource(
   adapter: SourceAdapter,
   env: SourceEnv,
@@ -446,6 +454,7 @@ export async function warmSource(
   const blobs = eligibleBlobs(tree, options);
 
   let next = 0;
+  let failed = 0;
   async function worker(): Promise<void> {
     while (next < blobs.length) {
       const path = blobs[next++];
@@ -459,12 +468,13 @@ export async function warmSource(
         store.setContent(key, result.content, result.sha);
       } catch {
         // Raced (file changed/removed since enumeration) or unreadable.
+        failed++;
       }
     }
   }
   const workers = Math.max(1, Math.min(concurrency, blobs.length || 1));
   await Promise.all(Array.from({ length: workers }, () => worker()));
-  return { truncated: tree.truncated };
+  return { truncated: tree.truncated, failed };
 }
 
 /** Cold grep over any file source — *lazily*. Files are processed in
