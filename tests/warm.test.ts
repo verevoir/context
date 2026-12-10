@@ -203,7 +203,14 @@ function v11Adapter(files: Record<string, V11Fixture>): SourceAdapter {
       const f = files[path];
       if (!f) throw new Error(`not found: ${path}`);
       if ('binary' in f) {
-        return { kind: 'binary', mediaType: f.mediaType, size: f.size, bytes: new Uint8Array() };
+        // A stray text beside the binary tag, holding the tests' search word: only the kind can skip this file.
+        return {
+          kind: 'binary',
+          mediaType: f.mediaType,
+          size: f.size,
+          bytes: new Uint8Array(),
+          content: 'has needle here',
+        };
       }
       return { kind: 'found', content: f.content, sha: `sha-${path}` };
     },
