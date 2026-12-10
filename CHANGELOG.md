@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.0 — 2026-12-10
+
+- **`warmSource` returns `WarmSourceResult` (`{ truncated: boolean }`)** from the generic, fs, github, and gitlab APIs, preserving the source tree enumeration flag even for empty/filtered trees. The flag does not report skipped or unreadable files. Typing change: consumers explicitly returning `Promise<void>` must discard the result or adopt `Promise<WarmSourceResult>`; ordinary await-and-discard usage remains valid.
+
 ## 0.17.1 — 2026-12-10
 
 - **Tests: each binary guard in `warmSource` and `grepSource` is held by a test that fails without it.** The test adapter's binary result also carries a stray text holding the search word, so only its `kind` can skip it. No change to behaviour.
@@ -8,7 +12,6 @@
 
 - **`wrapWithCache`, `warmSource` and `grepSource` read `ReadFileResult` by its `kind`** (`@verevoir/sources` 0.11 and later): a `binary` result is passed through and never cached, warmed or searched, and a cache hit carries `kind: 'found'` as a live read does. A result with no `kind`, from an adapter on an older sources, still counts as found. Before this, a binary read was cached from an `undefined` text.
 - **Bumps the `@verevoir/sources` devDependency `^0.9.0` → `^0.15.0`**, so this package is built and tested against the read shape it handles. The peer range stays `*`.
-- **`warmSource` returns `WarmSourceResult` (`{ truncated: boolean }`)** from the generic, fs, github, and gitlab APIs, preserving the source tree enumeration flag even for empty/filtered trees. The flag does not report skipped or unreadable files. Typing change: consumers explicitly returning `Promise<void>` must discard the result or adopt `Promise<WarmSourceResult>`; ordinary await-and-discard usage remains valid.
 
 ## 0.16.0 — 2026-12-09
 
