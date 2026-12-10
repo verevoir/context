@@ -149,10 +149,7 @@ export function wrapWithCache(
       }
       const result = await source.readFile(env, sourceUrl, path, ref);
       if (!isFoundReadResult(result)) {
-        // 'binary' (or any future non-text kind) -- never decoded to a
-        // string, so there is no `content` to cache. Pass the result
-        // straight through; the caller sees the real discriminant
-        // instead of a cache entry built from `undefined`.
+        // A result that is not text is passed through and never cached.
         return result;
       }
       store.setContent(key, result.content, result.sha, now);
