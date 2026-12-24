@@ -215,6 +215,10 @@ The default singleton `contextStore` is shared across imports of the same module
 - Not a fetch layer. Reads happen via `@verevoir/sources` or whatever adapter you bring. The store caches what's handed to it.
 - Not persistent. Per-process, in-memory. Cross-instance shared cache lands when forcing functions arrive.
 
+## Checks
+
+`npm run check-names` fails when two tracked file names differ only by case (`Docs/a.md` and `docs/a.md`), because a folder on macOS or Windows cannot hold both.
+
 ## See also
 
 - [`@verevoir/sources`](https://github.com/verevoir/sources) — the SourceAdapter contract + implementations the cached-read bridge pairs with.
