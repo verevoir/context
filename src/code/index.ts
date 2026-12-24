@@ -13,27 +13,25 @@
 // and returns hits.
 //
 // Languages: TypeScript, TSX, JavaScript, Python, Java, C#, Go, Scala,
-// C, C++. Each is a `LanguageConfig` — the grammar plus the node-type /
-// field names that diverge between tree-sitter grammars (Java uses
-// `method_invocation`, Python `call`/`attribute`, C# `invocation_
-// expression`, Go `selector_expression`, C/C++ nest the function name
-// inside `function_declarator`, …). Adding a language is one config
-// entry + a grammar dep; the walk is language-agnostic.
+// C, C++. Each is a `LanguageConfig` — the node-type / field names that
+// diverge between tree-sitter grammars (Java uses `method_invocation`,
+// Python `call`/`attribute`, C# `invocation_expression`, Go
+// `selector_expression`, C/C++ nest the function name inside
+// `function_declarator`, …). Adding a language takes an entry in
+// `SupportedLanguage`, an extension in `detectLanguage`, a config in
+// `LANG_CONFIGS`, a row in `grammars.ts`, the package as an optional
+// peer and dev dependency, and the install commands and language tables
+// in README.md and llms.txt. The walk is language-agnostic.
+//
+// The grammars load when this module is first imported. One that does
+// not load leaves the others working, and `languageProblems()` names it.
 //
 // Peer deps on `tree-sitter` and the `tree-sitter-*` grammars are
 // optional in the package manifest — consumers who don't import this
 // subpath don't need to install them.
 
 import Parser from 'tree-sitter';
-import TreeSitterTypeScript from 'tree-sitter-typescript';
-import TreeSitterJavaScript from 'tree-sitter-javascript';
-import TreeSitterPython from 'tree-sitter-python';
-import TreeSitterJava from 'tree-sitter-java';
-import TreeSitterCSharp from 'tree-sitter-c-sharp';
-import TreeSitterGo from 'tree-sitter-go';
-import TreeSitterScala from 'tree-sitter-scala';
-import TreeSitterC from 'tree-sitter-c';
-import TreeSitterCpp from 'tree-sitter-cpp';
+import { loadGrammars, type LanguageProblem } from './grammars.js';
 import {
   contextStore as defaultContextStore,
   type ContextStore,
@@ -44,6 +42,7 @@ import {
 } from '../store.js';
 
 export type { CodeEdges, ImportEdge, CallEdge } from '../store.js';
+export type { GrammarLanguage, LanguageProblem, LanguageProblemReason } from './grammars.js';
 
 export type SupportedLanguage =
   | 'typescript'
@@ -87,8 +86,6 @@ interface WalkCtx {
 type KindResolver = (node: TSNode, ctx: WalkCtx) => SymbolKind | null;
 
 interface LanguageConfig {
-  /** Grammar object passed to `parser.setLanguage`. */
-  grammar: unknown;
   /** Node type → symbol kind (static) or a resolver (dynamic). */
   symbolKinds: Readonly<Record<string, SymbolKind | KindResolver>>;
   /** Extract a declaration's name. */
@@ -263,19 +260,16 @@ const JS_SCOPE_NODES = new Set([
   'arrow_function',
 ]);
 
-function jsConfig(grammar: unknown): LanguageConfig {
-  return {
-    grammar,
-    symbolKinds: JS_KINDS,
-    nameOf: jsNameOf,
-    scopeNodeTypes: JS_SCOPE_NODES,
-    scopeName: jsScopeName,
-    callNodeTypes: new Set(['call_expression']),
-    calleeOf: functionFieldCallee('member_expression', 'property'),
-    importNodeTypes: new Set(['import_statement']),
-    importsOf: jsImports,
-  };
-}
+const JS_CONFIG: LanguageConfig = {
+  symbolKinds: JS_KINDS,
+  nameOf: jsNameOf,
+  scopeNodeTypes: JS_SCOPE_NODES,
+  scopeName: jsScopeName,
+  callNodeTypes: new Set(['call_expression']),
+  calleeOf: functionFieldCallee('member_expression', 'property'),
+  importNodeTypes: new Set(['import_statement']),
+  importsOf: jsImports,
+};
 
 // ── Python ──────────────────────────────────────────────────
 
@@ -315,7 +309,6 @@ function pythonImports(node: TSNode): ImportEdge[] {
 }
 
 const PYTHON_CONFIG: LanguageConfig = {
-  grammar: TreeSitterPython,
   symbolKinds: {
     function_definition: (_node, ctx) => (ctx.insideType ? 'method' : 'function'),
     class_definition: 'class',
@@ -342,7 +335,6 @@ function javaImports(node: TSNode): ImportEdge[] {
 }
 
 const JAVA_CONFIG: LanguageConfig = {
-  grammar: TreeSitterJava,
   symbolKinds: {
     class_declaration: 'class',
     interface_declaration: 'interface',
@@ -378,7 +370,6 @@ function csharpImports(node: TSNode): ImportEdge[] {
 }
 
 const CSHARP_CONFIG: LanguageConfig = {
-  grammar: TreeSitterCSharp,
   symbolKinds: {
     class_declaration: 'class',
     interface_declaration: 'interface',
@@ -417,7 +408,6 @@ function goImports(node: TSNode): ImportEdge[] {
 }
 
 const GO_CONFIG: LanguageConfig = {
-  grammar: TreeSitterGo,
   symbolKinds: {
     function_declaration: 'function',
     method_declaration: 'method',
@@ -450,7 +440,6 @@ function scalaImports(node: TSNode): ImportEdge[] {
 }
 
 const SCALA_CONFIG: LanguageConfig = {
-  grammar: TreeSitterScala,
   symbolKinds: {
     class_definition: 'class',
     object_definition: 'class',
@@ -532,7 +521,6 @@ function includeImports(node: TSNode): ImportEdge[] {
 }
 
 const C_CONFIG: LanguageConfig = {
-  grammar: TreeSitterC,
   symbolKinds: {
     function_definition: 'function',
     struct_specifier: 'class',
@@ -549,7 +537,6 @@ const C_CONFIG: LanguageConfig = {
 };
 
 const CPP_CONFIG: LanguageConfig = {
-  grammar: TreeSitterCpp,
   symbolKinds: {
     function_definition: (_node, ctx) => (ctx.insideType ? 'method' : 'function'),
     class_specifier: 'class',
@@ -571,9 +558,9 @@ const CPP_CONFIG: LanguageConfig = {
 // ============================================================
 
 const LANG_CONFIGS: Readonly<Record<SupportedLanguage, LanguageConfig>> = {
-  typescript: jsConfig(TreeSitterTypeScript.typescript),
-  tsx: jsConfig(TreeSitterTypeScript.tsx),
-  javascript: jsConfig(TreeSitterJavaScript),
+  typescript: JS_CONFIG,
+  tsx: JS_CONFIG,
+  javascript: JS_CONFIG,
   python: PYTHON_CONFIG,
   java: JAVA_CONFIG,
   csharp: CSHARP_CONFIG,
@@ -588,6 +575,34 @@ function getParser(): Parser {
   if (cachedParser) return cachedParser;
   cachedParser = new Parser();
   return cachedParser;
+}
+
+type Grammar = Parameters<Parser['setLanguage']>[0];
+
+// Awaited here, once, so that everything below can stay synchronous.
+const loaded = await loadGrammars((grammar) => {
+  getParser().setLanguage(grammar as Grammar);
+});
+
+function problemFor(language: SupportedLanguage): LanguageProblem | undefined {
+  return loaded.problems.find((problem) => problem.language === language);
+}
+
+/** One entry for each language whose grammar did not load; empty when all
+ * did. The answer is the caller's own copy. */
+export function languageProblems(): LanguageProblem[] {
+  return loaded.problems.map((problem) => ({ ...problem }));
+}
+
+function unreadLanguageError(problem: LanguageProblem): Error {
+  const remedy =
+    problem.reason === 'grammar-not-installed'
+      ? `The package ${problem.package} is not installed. Install it at the version the README.md of @verevoir/context names`
+      : `The package ${problem.package} did not load. Reinstall it together with tree-sitter at the versions the README.md of @verevoir/context names`;
+  return new Error(
+    `Cannot parse ${problem.language}: ${problem.reason}. ${remedy}, then restart. Cause: ${problem.message}`,
+    { cause: loaded.causes.get(problem.language) }
+  );
 }
 
 /** Heuristic mapping from a path → SupportedLanguage. Returns null
@@ -634,14 +649,19 @@ export function detectLanguage(itemId: string): SupportedLanguage | null {
  * - calls: every call expression anywhere in the tree. Callee
  *   resolution is name-based only (no type resolution — approximate is
  *   expected). `CallEdge.from` names the immediately-enclosing
- *   declaration, or `null` for module top-level calls. */
+ *   declaration, or `null` for module top-level calls.
+ *
+ * Throws for a language whose grammar did not load. A program reads the
+ * reason from `languageProblems()`, not from the error's text. */
 export function parseCode(
   language: SupportedLanguage,
   source: string
 ): { symbols: SymbolEntry[]; edges: CodeEdges } {
+  const problem = problemFor(language);
+  if (problem) throw unreadLanguageError(problem);
   const cfg = LANG_CONFIGS[language];
   const parser = getParser();
-  parser.setLanguage(cfg.grammar as Parameters<Parser['setLanguage']>[0]);
+  parser.setLanguage(loaded.grammars.get(language) as Grammar);
   // node-tree-sitter reads the source through a chunk callback bounded by
   // `bufferSize` (default ~32KB). Its string path returns the whole
   // remainder in one chunk, so any source over the default throws
@@ -661,7 +681,7 @@ export function parseCode(
   return { symbols, edges: { imports, calls } };
 }
 
-/** Convenience wrapper — symbols only. */
+/** Convenience wrapper — symbols only. Throws as `parseCode` does. */
 export function parseSymbols(language: SupportedLanguage, source: string): SymbolEntry[] {
   return parseCode(language, source).symbols;
 }
@@ -749,6 +769,9 @@ export interface FindSymbolOptions {
 
 const DEFAULT_FIND_MAX = 50;
 
+/** Search the symbols of the cached items in scope. A file whose grammar
+ * did not load is passed over and nothing is stored for it, so read an
+ * empty answer together with `languageProblems()`. */
 export function findSymbols(
   query: string,
   scope: FindScope,
@@ -787,7 +810,9 @@ export function findSymbols(
 
 /** Get the symbols for a `(sourceId, version, itemId)`, lazily parsing
  * on miss. Returns null when the item has no cached content, or an
- * empty list when no language is detected for the path. */
+ * empty list when no language is detected for the path. An empty list
+ * is also returned, but not stored, when the language's grammar did not
+ * load: a store must not carry "no symbols" for a file never read. */
 function symbolsForItem(
   store: ContextStore,
   sourceId: string,
@@ -804,6 +829,7 @@ function symbolsForItem(
     store.setSymbols(key, []);
     return [];
   }
+  if (problemFor(language)) return [];
   // A single unparseable file must never crash a whole-source symbol
   // search — degrade to "no symbols" and cache that so we don't retry.
   let symbols: SymbolEntry[];
@@ -818,7 +844,9 @@ function symbolsForItem(
 
 /** Get the code-graph edges for a `(sourceId, version, itemId)`,
  * lazily parsing on miss. Returns an empty graph for non-code items,
- * and null when the item has no cached content. */
+ * and null when the item has no cached content. An empty graph is also
+ * returned, but not stored, when the language's grammar did not load;
+ * `languageProblems()` tells which those are. */
 export function edgesForItem(
   store: ContextStore,
   sourceId: string,
@@ -836,6 +864,7 @@ export function edgesForItem(
     store.setEdges(key, empty);
     return empty;
   }
+  if (problemFor(language)) return { imports: [], calls: [] };
   // As with symbols: one file's parse failure must not crash the
   // whole code-graph build.
   let edges: CodeEdges;

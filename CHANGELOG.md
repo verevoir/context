@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.0 — 2026-12-24
+
+- **A missing grammar no longer fails the import of `@verevoir/context/code`.** The import now succeeds, and the fault shows in `languageProblems()`, in a throw from `parseCode` or `parseSymbols`, or as an empty, unstored result from `findSymbols` or `edgesForItem`. A caller that relied on the import failing should check `languageProblems()`. A missing `tree-sitter` still fails the import.
+- **New: `languageProblems()`** and the types `LanguageProblem`, `LanguageProblemReason` and `GrammarLanguage`. One entry per language whose grammar did not load, with its `package`, `reason` and a `message` in the words of what was caught. The reasons and language ids are listed in the README under "When a grammar does not load".
+- **Errors:** `parseCode` and `parseSymbols`, asked for such a language, throw an error naming the language, package, reason and remedy, with the original error as its `cause`.
+- **Grammars are loaded with `import()`**, all at once, when `/code` is first imported. The module uses top-level await, so it must be loaded with `import`, not `require()`, and a bundler must support top-level await. The reasons for `import()` and for the native parser are in the header of `src/code/grammars.ts`.
+- **The parser is raised to `tree-sitter` `^0.25.1`** (from 0.21.1), with `tree-sitter-javascript` `^0.25.0`, `tree-sitter-python` `^0.25.0`, `tree-sitter-go` `^0.25.0` and `tree-sitter-c-sharp` `^0.23.5`. The other grammar versions are in the README's install command.
+- **New optional peers: `tree-sitter-bash` and `tree-sitter-powershell`.** Their grammars load when the packages are installed; no symbols are read from them yet.
+- **Applications that install these `tree-sitter` packages themselves must move to the README's versions together with this library.** The peer ranges stay `*`: a narrower range would make npm refuse grammars that do work.
+
 ## 0.18.0 — 2026-12-10
 
 - **`warmSource` returns `WarmSourceResult` (`{ truncated: boolean; failed: Partial<Record<SourceFailureKind, number>> }`)** from the generic, fs, github, and gitlab APIs: `truncated` preserves the source tree's enumeration flag even for empty or filtered trees, and `failed` counts the eligible files whose read threw by the failure's kind (`SourceApiError.kind`, `other` where an error carries none), so a warm in which every read failed is told apart from a complete one, and a removed file from a refused or rate-limited source. Files skipped by filters or size, and binary files, are in neither. Typing change: consumers explicitly returning `Promise<void>` must discard the result or adopt `Promise<WarmSourceResult>`; ordinary await-and-discard usage remains valid.
