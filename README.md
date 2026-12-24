@@ -19,7 +19,7 @@ Direct in-process consumption (the usage shown below) is for: writing your own M
 Every peer dependency is optional. "Declarations name" below lists the peers referred to by the `.d.ts` files each subpath reaches: a consumer that type-checks every declaration file (`skipLibCheck: false`) must install them.
 
 - `@verevoir/context` — core `ContextStore` (content + symbol cache), `grep` over cached content, the generic `warmSource` / `grepSource` cold ops (see [Cold ops](#cold-ops--eager-warm-lazy-grep)), `wrapWithCache` decorator that adds read-through caching to any `@verevoir/sources` adapter, `IndexKey` + `SymbolEntry` types. Imports no package when it runs. Declarations name: `@verevoir/sources`.
-- `@verevoir/context/code` — tree-sitter symbol extraction (`parseSymbols`, `detectLanguage`) + `findSymbols` over the store. When it runs it imports `tree-sitter` and every grammar the [Install](#install) command lists. Declarations name: no peer.
+- `@verevoir/context/code` — tree-sitter symbol and code-graph extraction (`parseCode`, `parseSymbols`, `detectLanguage`), `findSymbols` / `edgesForItem` over the store, and `languageProblems()`. When it runs it imports `tree-sitter`, which must be installed, and tries each `tree-sitter-*` grammar package in the [Install](#install) command once, with `import()`. A grammar that is missing stops neither the module nor the other languages (see [When a grammar does not load](#when-a-grammar-does-not-load)). The module uses top-level await: load it with `import`, not `require()`, and a bundler must support top-level await. Declarations name: no peer.
 - `@verevoir/context/github` — cached GitHub source. Drop-in replacement for `@verevoir/sources/github` that adds read-through caching. Identical contract. Declarations name: `@verevoir/sources`.
 - `@verevoir/context/gitlab` — cached GitLab source (gitlab.com + `GITLAB_HOSTS` instances). Drop-in replacement for `@verevoir/sources/gitlab` that adds read-through caching, plus gitlab bindings of `warmSource` / `grepSource`; re-exports `isGitlabUrl` / `parseGitlabProjectUrl` for routers. Identical contract; the adapter's host allowlist and token handling are unchanged behind the cache. Needs `@verevoir/sources@^0.9.0`. Declarations name: `@verevoir/sources`.
 - `@verevoir/context/fs` — cached local-filesystem source. Drop-in replacement for `@verevoir/sources/fs` that adds read-through caching. Identical contract. Declarations name: `@verevoir/sources`.
@@ -35,8 +35,12 @@ npm install @verevoir/context
 # Peers: add those the subpaths you import need.
 npm install @verevoir/sources
 npm install @verevoir/workflows
-npm install tree-sitter tree-sitter-typescript tree-sitter-javascript tree-sitter-python tree-sitter-java tree-sitter-c-sharp tree-sitter-go tree-sitter-scala tree-sitter-c tree-sitter-cpp
+npm install "tree-sitter@^0.25.1" "tree-sitter-typescript@^0.23.2" "tree-sitter-javascript@^0.25.0" "tree-sitter-python@^0.25.0" "tree-sitter-java@^0.23.5" "tree-sitter-c-sharp@^0.23.5" "tree-sitter-go@^0.25.0" "tree-sitter-scala@^0.24.0" "tree-sitter-c@0.23.2" "tree-sitter-cpp@0.23.2" "tree-sitter-bash@^0.25.1" "tree-sitter-powershell@^0.26.6"
 ```
+
+`tree-sitter-c` and `tree-sitter-cpp` are exact versions, as in `package.json`.
+
+An application that installs these `tree-sitter` packages itself must move to these versions together with this library. An older parser may refuse newer grammars; a refused grammar is reported as `grammar-load-failed`.
 
 The root alone runs with no peer installed; type-checking its declarations with `skipLibCheck: false` needs the peers its [Subpaths](#subpaths) entry names. For the other subpaths, see [Subpaths](#subpaths).
 
@@ -74,6 +78,47 @@ const hits = findSymbols('auth', {
   sources: [{ sourceId: 'https://github.com/acme/charts', version: '' }],
 });
 // → [{ name: 'AuthHandler', kind: 'class', ... }, { name: 'authenticate', kind: 'method', ... }]
+```
+
+### When a grammar does not load
+
+`languageProblems()`, from `@verevoir/context/code`, returns one entry for each language whose grammar did not load, and an empty list when all did. Each entry has `language`, `package`, `reason` and `message`. The `message` is in the words of what was caught: the failed import's, the parser's when it refuses the grammar, or this library's when the package lacks the expected export.
+
+| `reason`                | Meaning                                  | What to do                                                                                     |
+| ----------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `grammar-not-installed` | The grammar's package is not installed.  | Install it at the version in the install command, then restart.                                |
+| `grammar-load-failed`   | The grammar could not be loaded or used. | Reinstall it together with `tree-sitter` at the versions in the install command, then restart. |
+
+Each remedy ends in a restart because grammars load once.
+
+| `language`   | Package                  |
+| ------------ | ------------------------ |
+| `typescript` | `tree-sitter-typescript` |
+| `tsx`        | `tree-sitter-typescript` |
+| `javascript` | `tree-sitter-javascript` |
+| `python`     | `tree-sitter-python`     |
+| `java`       | `tree-sitter-java`       |
+| `csharp`     | `tree-sitter-c-sharp`    |
+| `go`         | `tree-sitter-go`         |
+| `scala`      | `tree-sitter-scala`      |
+| `c`          | `tree-sitter-c`          |
+| `cpp`        | `tree-sitter-cpp`        |
+| `shell`      | `tree-sitter-bash`       |
+| `powershell` | `tree-sitter-powershell` |
+
+- `parseCode` and `parseSymbols` throw for such a language. The error names the language, package, reason and remedy.
+- `findSymbols` and `edgesForItem` pass over its files, giving no hits or an empty graph, and store nothing for them. Anything already cached is still returned. Read an empty answer together with `languageProblems()`.
+
+`message`, which the thrown error repeats, may contain local file paths: it is for operators, not for an application's own users.
+
+Shell and PowerShell grammars load too when their packages are installed, but no symbols are read from them yet.
+
+```ts
+import { languageProblems } from '@verevoir/context/code';
+
+for (const { language, package: name, reason } of languageProblems()) {
+  console.warn(`${language} is not read: ${reason} (${name})`);
+}
 ```
 
 ### Cached source — convenience subpaths
@@ -203,7 +248,7 @@ interface SymbolEntry {
 }
 ```
 
-`@verevoir/context/code` populates these from tree-sitter parses (TypeScript / TSX / JavaScript today). Consumers can also populate from their own parsers.
+`@verevoir/context/code` populates these from tree-sitter parses (TypeScript, TSX, JavaScript, Python, Java, C#, Go, Scala, C and C++). Consumers can also populate from their own parsers.
 
 ## Per-instance + singleton
 
